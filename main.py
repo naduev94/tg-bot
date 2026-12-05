@@ -5,6 +5,7 @@ import os
 import re
 
 import requests
+from deep_translator import GoogleTranslator
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, filters)
@@ -53,9 +54,22 @@ def fetch(url):
         return bytes(data)
 
 
+def translate(text, target):
+    try:
+        return GoogleTranslator(source="auto", target=target).translate(text) or text
+    except Exception:
+        return text  # переводчик недоступен: оставляем как есть
+
+
+def russian_titles(items):
+    names = [re.sub(r"\.\w{2,5}$", "", item["title"]) for item in items]
+    translated = translate("\n".join(names), "ru").split("\n")
+    return translated if len(translated) == len(names) else names
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "Напишите, что найти (лучше на английском), например: cat, piano, ocean.\n"
+        "Напишите, что найти, например: кот, пианино, океан.\n"
         "Ищу свободные материалы на Wikimedia Commons.")
 
 
@@ -78,15 +92,18 @@ async def choose(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     kind = button.data.split(":")[1]
     try:
+        if re.search("[а-яё]", query, re.I):
+            query = await asyncio.to_thread(translate, query, "en")
         items = await asyncio.to_thread(search, f"{query} filetype:{kind}")
     except Exception as e:
         await button.message.reply_text(f"Ошибка поиска: {str(e)[:300]}")
         return
     if not items:
-        await button.message.reply_text(f"{TYPES[kind]}: ничего не найдено. Попробуйте на английском.")
+        await button.message.reply_text(f"{TYPES[kind]}: ничего не найдено. Попробуйте другое слово.")
         return
-    buttons = [[InlineKeyboardButton(item["title"][:60], callback_data=str(i))]
-               for i, item in enumerate(items)]
+    titles = await asyncio.to_thread(russian_titles, items)
+    buttons = [[InlineKeyboardButton(title[:60], callback_data=str(i))]
+               for i, title in enumerate(titles)]
     message = await button.message.reply_text(f"{TYPES[kind]}, выберите файл:",
                                               reply_markup=InlineKeyboardMarkup(buttons))
     context.chat_data[message.message_id] = items
