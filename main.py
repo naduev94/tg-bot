@@ -59,18 +59,35 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Ищу свободные материалы на Wikimedia Commons.")
 
 
+TYPES = {"bitmap": "Фото", "audio": "Музыка", "video": "Видео"}
+
+
 async def find(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    buttons = InlineKeyboardMarkup([[InlineKeyboardButton(name, callback_data=f"type:{key}")
+                                     for key, name in TYPES.items()]])
+    message = await update.message.reply_text("Что искать?", reply_markup=buttons)
+    context.chat_data[("query", message.message_id)] = update.message.text.strip()[:200]
+
+
+async def choose(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    button = update.callback_query
+    await button.answer()
+    query = context.chat_data.get(("query", button.message.message_id))
+    if not query:
+        await button.message.reply_text("Запрос устарел, напишите слово ещё раз.")
+        return
+    kind = button.data.split(":")[1]
     try:
-        items = await asyncio.to_thread(search, update.message.text.strip())
+        items = await asyncio.to_thread(search, f"{query} filetype:{kind}")
     except Exception as e:
-        await update.message.reply_text(f"Ошибка поиска: {str(e)[:300]}")
+        await button.message.reply_text(f"Ошибка поиска: {str(e)[:300]}")
         return
     if not items:
-        await update.message.reply_text("Ничего не найдено.")
+        await button.message.reply_text(f"{TYPES[kind]}: ничего не найдено. Попробуйте на английском.")
         return
     buttons = [[InlineKeyboardButton(item["title"][:60], callback_data=str(i))]
                for i, item in enumerate(items)]
-    message = await update.message.reply_text("Выберите файл:",
+    message = await button.message.reply_text(f"{TYPES[kind]}, выберите файл:",
                                               reply_markup=InlineKeyboardMarkup(buttons))
     context.chat_data[message.message_id] = items
 
@@ -99,7 +116,8 @@ def main():
     app = Application.builder().token(token).concurrent_updates(8).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, find))
-    app.add_handler(CallbackQueryHandler(press))
+    app.add_handler(CallbackQueryHandler(choose, pattern=r"^type:"))
+    app.add_handler(CallbackQueryHandler(press, pattern=r"^\d+$"))
     secret = hashlib.sha256(token.encode()).hexdigest()
     app.run_webhook(listen="0.0.0.0", port=int(os.environ.get("PORT", 10000)),
                     url_path="telegram", webhook_url=f"{base}/telegram",
